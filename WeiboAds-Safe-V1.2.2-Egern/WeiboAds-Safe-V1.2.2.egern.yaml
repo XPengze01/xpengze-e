@@ -1,7 +1,7 @@
-# Native Egern module V1.2.5 (stable V1.2.2 subscription path).
+# Native Egern module V1.2.6 (stable V1.2.2 subscription path).
 # Disable older Weibo modules to avoid overlapping response rewrites.
-name: 微博去广告 Safe V1.2.5 · 精准判定与防误杀
-description: 保留首页已关注作者推广；精准广告证据、组合卡片保护、通用接口场景判断、通知空标记保护；支持读取接口 POST；补充明确开屏广告域名，不拦截普通通知、搜索填词、他人主页。
+name: 微博去广告 Safe V1.2.6 · 搜索、热搜与详情广告补漏
+description: 补充搜索结果、热搜、发现页和详情页明确广告标记，保留正常榜单、搜索结果、关注博主内容及私信。
 author: Custom conservative implementation; references fmz200 / ddgksf2013 / RuCu6 / zmqcherish
 homepage: https://github.com/XPengze01/xpengze-e
 icon: shield.checkered

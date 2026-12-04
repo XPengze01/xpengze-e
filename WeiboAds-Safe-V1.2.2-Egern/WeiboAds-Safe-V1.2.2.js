@@ -1,8 +1,10 @@
 /**
- * Weibo Ads Safe V1.2.5 — native Egern response filter.
+ * Weibo Ads Safe V1.2.6 — native Egern response filter.
  * Based on online V1.2.3 and user-supplied V1.2.4. References: fmz200, zmqcherish, RuCu6, ddgksf2013.
  * Explicit ad evidence; protect followed author post subtrees on home timelines.
  * Unknown generic containers, account/publication endpoints, malformed/error responses pass through.
+ * Search, hot search and discovery: targeted markers from fmz200's weibo_ads.js
+ * and ddgksf2013's weibo_json.js. Preserve unmarked results and topic rankings.
  * No recursive blanket cleanup of user objects, normal detail recommendations or search hints.
  */
 const WEB_API_HOSTS=new Set(["api.weibo.cn","api.weibo.com","mapi.weibo.cn","mapi.weibo.com"]);
@@ -78,16 +80,27 @@ function isCardContainer(item){
   return [item,item.data,item.card,item.card?.data].some(x=>obj(x)&&Array.isArray(x.card_group));
 }
 
+const SEARCH_AD_SOURCE = /(?:^|[&_|;,?\s])res_from:ads(?:$|[&_|;,?\s])/i;
+const HOT_AD_POSITION = /(?:^|[&_|;,?\s])(?:ads_word|c_type:51|t:51)(?:$|[&_|;,?\s:=])/i;
+
 function isClearlyAd(item,mode){
   for(const d of adCandidates(item)){
     if(STRONG_FEED_MODES.has(mode)&&(d.mblogtype===1||d.mblogtype==='1'))return true;
     if(['is_ad','is_ads','isAd','isAds','isAliMaMaAD'].some(k=>flagged(d[k])))return true;
     if(flagged(d.ad_state))return true;
+    if(d.page_info?.actionlog?.source==='ad')return true;
+    if(mode==='search'||mode==='discovery'){
+      if([d.itemid,d.itemId,d.actionlog?.ext].some(value =>
+        typeof value==='string'&&SEARCH_AD_SOURCE.test(value)))return true;
+      // Known horizontal image and video ad cards in search/discovery.
+      if(d.card_type===118||d.card_type==='118'||d.card_type===247||d.card_type==='247')return true;
+    }
     if([d.mblogtypename,d.adType,d.commentAdType,d.content_auth_info?.content_auth_title].some(adLabel))return true;
     if(['category','model_type','card_type','cardType','bizType','ad_type'].some(k=>adType(d[k])))return true;
     if(hasAdPromotion(d.promotion)||hasAdPromotion(d.promotion_info))return true;
     if(obj(d.ads_material_info)&&(flagged(d.ads_material_info.is_ads)||flagged(d.ads_material_info.is_ad)))return true;
-    if(typeof d.itemid==='string'&&/(?:^|[&_:])is_ad_pos(?:[&_:]|$)/i.test(d.itemid))return true;
+    if([d.itemid,d.itemId].some(value=>
+      typeof value==='string'&&/(?:^|[&_|:;,?\s])is_ad_pos(?:$|[&_|:;,?=\s])/i.test(value)))return true;
   }
   return false;
 }
@@ -97,13 +110,18 @@ function queryPairs(query){
   catch(_){return null;}
 }
 
-function genericScene(query){
+function genericRoute(path,query){
   const pairs=queryPairs(query);
-  if(!pairs)return false;
-  // Unknown/ambiguous generic routes pass through. No profile/UID containers.
-  if(pairs.some(([k,v])=>/^(?:uid|user_id|profile_uid|target_uid)$/.test(k)&&v!==''&&v!=='0'))return false;
-  const ids=pairs.filter(([k])=>/^(?:containerid|container_id|page_id)$/.test(k)).map(([,v])=>v);
-  return ids.length>0&&ids.every(v=>/^(?:100103(?:type=|$)|106003(?:type=|$))/.test(v));
+  if(!pairs)return null;
+  if(pairs.some(([key,value])=>/^(?:uid|user_id|profile_uid|target_uid)$/.test(key)&&
+    value.trim()!==''&&value.trim()!=='0'))return null;
+  const ids=pairs.filter(([key])=>/^(?:containerid|container_id|page_id)$/.test(key)).map(([,value])=>value);
+  if(ids.length&&ids.every(value=>/^(?:100103(?:type=|$)|106003(?:type=|$))/.test(value))){
+    return {type:'search',path};
+  }
+  // Without a known search container, only inspect identifiable hot-search cards.
+  if(/^\/2\/(?:page|flowpage)\/?$/.test(path))return {type:'hotOnly',path};
+  return null;
 }
 
 function readRoute(rawUrl){
@@ -116,7 +134,7 @@ function readRoute(rawUrl){
   if(host==='sdkapp.uve.weibo.com'&&/^\/interface\/sdk\/sdkad\.php\/?$/.test(path))return {type:'splash',path};
   if(host==='wbapp.uve.weibo.com'&&/^\/(?:wbapplua\/wbpullad\.lua|preload\/get_ad)\/?$/.test(path))return {type:'splash',path};
   if(!WEB_API_HOSTS.has(host)||!path.startsWith('/2/'))return null;
-  if(GENERIC.test(path))return genericScene(query)?{type:'search',path}:null;
+  if(GENERIC.test(path))return genericRoute(path,query);
   const route=ROUTES.find(([,re])=>re.test(path.slice(2)));
   return route?{type:route[0],path}:null;
 }
@@ -152,6 +170,56 @@ function cleanMessages(root){
   return n;
 }
 
+function filterHotRows(owner,key){
+  if(!Array.isArray(owner?.[key]))return 0;
+  const rows=owner[key];
+  const kept=rows.filter(row=>!isClearlyAd(row,'hotOnly')&&!adCandidates(row).some(part=>
+    [part.itemid,part.itemId,part.actionlog?.ext].some(value=>
+      typeof value==='string'&&HOT_AD_POSITION.test(value))));
+  if(kept.length!==rows.length)owner[key]=kept;
+  return rows.length-kept.length;
+}
+
+function cleanHotCard(card){
+  let changed=0;
+  for(const part of [card,card?.data]){
+    if(!obj(part))continue;
+    if(part.itemId==='hotword'||part.itemid==='hotword')changed+=filterHotRows(part,'items');
+    if(part.card_type===17||part.card_type==='17'){
+      changed+=filterHotRows(part,'group');
+      changed+=filterHotRows(part,'card_group');
+    }else if((part.card_type===235||part.card_type==='235')&&Array.isArray(part.channel_list)){
+      for(const channel of part.channel_list)changed+=filterHotRows(channel,'group');
+    }
+  }
+  return changed;
+}
+
+function cleanHotPage(root){
+  let changed=0;
+  for(const owner of [root,root.data]){
+    for(const key of ['items','cards']){
+      if(!Array.isArray(owner?.[key]))continue;
+      for(const card of owner[key])changed+=cleanHotCard(card);
+    }
+  }
+  return changed;
+}
+
+function cleanDetailAdFields(node){
+  let changed=0;
+  if(obj(node.extend_info)&&Object.prototype.hasOwnProperty.call(node.extend_info,'ad_semantic_brand')){
+    delete node.extend_info.ad_semantic_brand;
+    changed++;
+  }
+  const buttonImage=node.trend?.extra_struct?.extBtnInfo?.btn_picurl;
+  if(typeof buttonImage==='string'&&/(?:^|\/)timeline_icon_ad_delete(?:[_.?@-]|$)/.test(buttonImage)){
+    delete node.trend;
+    changed++;
+  }
+  return changed;
+}
+
 function cleanFeed(root,mode,path){
   const preserveFollowed=mode==='feed'&&HOME_TIMELINE_PATH.test(path);
   let changes=0,visited=0;
@@ -159,6 +227,8 @@ function cleanFeed(root,mode,path){
   function walk(node,depth){
     if(!obj(node)||depth>8||visited>=9000||protectedPost(node))return;
     visited++;
+    if(mode==='search'||mode==='discovery')changes+=cleanHotCard(node);
+    if(mode==='detail')changes+=cleanDetailAdFields(node);
     for(const [key,value] of Object.entries(node)){
       if(Array.isArray(value)&&LIST_KEYS.has(key)){
         const kept=[];
@@ -203,9 +273,15 @@ export default async function handle(ctx){
     const jsonText=suffix?raw.slice(0,raw.lastIndexOf('OK')).trimEnd():raw;
     const root=JSON.parse(jsonText);
     if(!obj(root)||root.ok===0||root.ok==='0'||root.success===false||root.error||root.error_code)return {body:raw};
-    const n=route.type==='splash'?cleanSplash(root):route.type==='messages'?cleanMessages(root):cleanFeed(root,route.type,route.path);
+    let n;
+    switch(route.type){
+      case 'splash': n=cleanSplash(root); break;
+      case 'messages': n=cleanMessages(root); break;
+      case 'hotOnly': n=cleanHotPage(root); break;
+      default: n=cleanFeed(root,route.type,route.path);
+    }
     if(!n)return {body:raw};
-    if(DEBUG)console.log('[Weibo Safe V1.2.5] '+route.type+' changes='+n);
+    if(DEBUG)console.log('[Weibo Safe V1.2.6] '+route.type+' changes='+n);
     return {body:JSON.stringify(root)+suffix};
   }catch(_){return {body:raw};}
 }
