@@ -1,5 +1,5 @@
 /**
- * Weibo Ads Safe V1.2.8 — native Egern response filter.
+ * Weibo Ads Safe V1.2.9 — native Egern response filter.
  * Based on online V1.2.3 and user-supplied V1.2.4. References: fmz200, zmqcherish, RuCu6, ddgksf2013.
  * Explicit ad evidence; protect followed author post subtrees on home timelines.
  * Unknown generic containers, account/publication endpoints, malformed/error responses pass through.
@@ -9,6 +9,7 @@
  * evidence from zmqcherish and yichahucha. Preserve normal posts and profile metadata.
  * Target narrow read-only endpoints for video reminders, photo ads and home tabs.
  * Video overlays and story segments require explicit ad markers.
+ * Guard binary bodies and preserve non-ad parts of mixed comment feeds.
  * No recursive blanket cleanup of user objects, normal detail recommendations or search hints.
  */
 const WEB_API_HOSTS=new Set(["api.weibo.cn","api.weibo.com","mapi.weibo.cn","mapi.weibo.com"]);
@@ -16,7 +17,19 @@ const LIST_KEYS=new Set(["items","statuses","datas","cards","card_group","commen
 const NEST_KEYS=new Set(["data","result","payload","status","mblog","card","pageHeader","detailInfo","item","container","feed","comment","timeline","main","head","body","tab","content","dataInfo","channelInfo","header","insert_data"]);
 const EXPLICIT_AD_TYPES=new Set(["ad","ads","advertisement","commercial","sponsored","sponsor","feed_ad","native_ad","ad_card","promoted_ad","promoted_post"]);
 const STRONG_FEED_MODES=new Set(["feed","discovery","search","video"]);
-const PROFILE_FEED_LISTS = new Set(['items','statuses','cards','card_group','data']);
+const PROFILE_FEED_LIST_KEYS = ['items','statuses','cards','card_group','data'];
+const PROFILE_FEED_LISTS = new Set(PROFILE_FEED_LIST_KEYS);
+const AD_FLAGS = ['is_ad','is_ads','isAd','isAds','isAliMaMaAD'];
+const AD_TYPE_KEYS = ['category','model_type','card_type','cardType','bizType','ad_type'];
+const PROMOTION_FLAGS = ['is_ad','is_ads','isAd','isAds'];
+const PROMOTION_TYPE_KEYS = ['type','ad_type','promotion_type'];
+const AD_LIST_KEYS = ['ad','ads','ad_list','ads_list','advertises','advertisements','feed_ad_arr'];
+const AD_LIST_MODES = new Set(['feed','discovery','search','video','profile','detail','comments']);
+const CARD_GROUP_METADATA = new Set(['id','idstr','itemid','itemId','card_type','cardType',
+  'category','model_type','display_type','type',...AD_FLAGS]);
+const AD_POSITION = /(?:^|[&_|:;,?\s])is_ad_pos(?:$|[&_|:;,?=\s])/i;
+const AD_LABEL = /^(?:广告|商业广告|广告微博|推广广告|广告推荐|品牌广告)$/u;
+const BINARY_CONTENT_TYPE = /^(?:(?:image|audio|video)\/[^;,\s]+|application\/(?:octet-stream|pdf|(?:x-)?protobuf|zip))$/i;
 const PROFILE_FEED_WRAPPERS = new Set(['data','result','payload','card']);
 const HOME_TIMELINE_PATH=/^\/2\/(?:statuses\/(?:friends\/(?:timeline|mix_timeline)|friends_timeline|unread_friends(?:_timeline|\/timeline)|unread_hot_timeline|container_timeline(?:_hot|_unread)?)|groups\/timeline)\/?$/;
 const GENERIC=/^\/2\/(?:cardlist|container\/get_item|page|flowpage)\/?$/;
@@ -42,7 +55,9 @@ function flagged(v){return v===true||v===1||v==='1'||v==='true';}
 
 function adType(v){return typeof v==='string'&&EXPLICIT_AD_TYPES.has(v.trim().toLowerCase());}
 
-function adLabel(v){return typeof v==='string'&&/^(?:广告|商业广告|广告微博|推广广告|广告推荐)$/u.test(v.trim());}
+function adLabel(v){return typeof v==='string'&&AD_LABEL.test(v.trim());}
+
+function matchesMarker(value,pattern){return typeof value==='string'&&pattern.test(value);}
 
 function validMarker(v,depth=0){
   if(depth>3||v==null||v===false)return false;
@@ -58,9 +73,9 @@ function adId(v){return (typeof v==='string'||typeof v==='number')&&validMarker(
 function hasAdPromotion(v){
   if(flagged(v))return true;
   if(!obj(v))return false;
-  return ['is_ad','is_ads','isAd','isAds'].some(k=>flagged(v[k]))||
-    ['type','ad_type','promotion_type'].some(k=>adType(v[k]))||
-    ['adid','ad_id'].some(k=>adId(v[k]))||
+  return PROMOTION_FLAGS.some(key=>flagged(v[key]))||
+    PROMOTION_TYPE_KEYS.some(key=>adType(v[key]))||
+    adId(v.adid)||adId(v.ad_id)||
     (Array.isArray(v.monitor_url)&&v.monitor_url.some(x=>typeof x==='string'&&/^https?:\/\//i.test(x)))||
     adLabel(v.mark)||adLabel(v.display_text);
 }
@@ -87,8 +102,25 @@ function actualPost(item){
 function isFollowedAuthorPost(item){const post=actualPost(item);return !!(post&&obj(post.user)&&flagged(post.user.following));}
 
 function isCardContainer(item){
-  if(!obj(item))return false;
-  return [item,item.data,item.card,item.card?.data].some(x=>obj(x)&&Array.isArray(x.card_group));
+  return obj(item)&&(Array.isArray(item.card_group)||Array.isArray(item.data?.card_group)||
+    Array.isArray(item.card?.card_group)||Array.isArray(item.card?.data?.card_group));
+}
+
+function onlyCardGroup(item,depth=0){
+  // An empty advertising shell can be dropped only if it has no other content.
+  if(!obj(item)||depth>2)return null;
+  let group=null;
+  for(const key of Object.keys(item)){
+    if(CARD_GROUP_METADATA.has(key))continue;
+    if(group)return null;
+    if(key==='card_group'&&Array.isArray(item.card_group)&&item.card_group.length){
+      group=item;
+    }else if(key==='card'||key==='data'){
+      group=onlyCardGroup(item[key],depth+1);
+      if(!group)return null;
+    }else return null;
+  }
+  return group;
 }
 
 const SEARCH_AD_SOURCE = /(?:^|[&_|;,?\s])res_from:ads(?:$|[&_|;,?\s])/i;
@@ -99,23 +131,24 @@ function isClearlyAd(item,mode){
     const post=actualPost(item);
     if(post&&(post.mblogtype===1||post.mblogtype==='1'))return true;
   }
+  const feedLike=STRONG_FEED_MODES.has(mode);
   for(const d of adCandidates(item)){
-    if(STRONG_FEED_MODES.has(mode)&&(d.mblogtype===1||d.mblogtype==='1'))return true;
-    if(['is_ad','is_ads','isAd','isAds','isAliMaMaAD'].some(k=>flagged(d[k])))return true;
+    if(feedLike&&(d.mblogtype===1||d.mblogtype==='1'||d.mblogtypename==='热推'))return true;
+    if(AD_FLAGS.some(key=>flagged(d[key])))return true;
     if(flagged(d.ad_state))return true;
     if(d.page_info?.actionlog?.source==='ad')return true;
     if(mode==='search'||mode==='discovery'){
-      if([d.itemid,d.itemId,d.actionlog?.ext].some(value =>
-        typeof value==='string'&&SEARCH_AD_SOURCE.test(value)))return true;
+      if(matchesMarker(d.itemid,SEARCH_AD_SOURCE)||matchesMarker(d.itemId,SEARCH_AD_SOURCE)||
+        matchesMarker(d.actionlog?.ext,SEARCH_AD_SOURCE))return true;
       // Known horizontal image and video ad cards in search/discovery.
       if(d.card_type===118||d.card_type==='118'||d.card_type===247||d.card_type==='247')return true;
     }
-    if([d.mblogtypename,d.adType,d.commentAdType,d.content_auth_info?.content_auth_title].some(adLabel))return true;
-    if(['category','model_type','card_type','cardType','bizType','ad_type'].some(k=>adType(d[k])))return true;
+    if(adLabel(d.mblogtypename)||adLabel(d.adType)||adLabel(d.commentAdType)||
+      adLabel(d.content_auth_info?.content_auth_title))return true;
+    if(AD_TYPE_KEYS.some(key=>adType(d[key])))return true;
     if(hasAdPromotion(d.promotion)||hasAdPromotion(d.promotion_info))return true;
     if(obj(d.ads_material_info)&&(flagged(d.ads_material_info.is_ads)||flagged(d.ads_material_info.is_ad)))return true;
-    if([d.itemid,d.itemId].some(value=>
-      typeof value==='string'&&/(?:^|[&_|:;,?\s])is_ad_pos(?:$|[&_|:;,?=\s])/i.test(value)))return true;
+    if(matchesMarker(d.itemid,AD_POSITION)||matchesMarker(d.itemId,AD_POSITION))return true;
   }
   return false;
 }
@@ -248,8 +281,8 @@ function filterHotRows(owner,key){
   if(!Array.isArray(owner?.[key]))return 0;
   const rows=owner[key];
   const kept=rows.filter(row=>!isClearlyAd(row,'hotOnly')&&!adCandidates(row).some(part=>
-    [part.itemid,part.itemId,part.actionlog?.ext].some(value=>
-      typeof value==='string'&&HOT_AD_POSITION.test(value))));
+    matchesMarker(part.itemid,HOT_AD_POSITION)||matchesMarker(part.itemId,HOT_AD_POSITION)||
+    matchesMarker(part.actionlog?.ext,HOT_AD_POSITION)));
   if(kept.length!==rows.length)owner[key]=kept;
   return rows.length-kept.length;
 }
@@ -297,6 +330,8 @@ function cleanDetailAdFields(node){
 function cleanFeed(root,mode,path){
   const preserveFollowed=mode==='feed'&&HOME_TIMELINE_PATH.test(path);
   const profileFeed=mode==='profileFeed';
+  const canDropAdShell=STRONG_FEED_MODES.has(mode);
+  const cleanDetail=mode==='detail'||(mode==='comments'&&/^\/2\/statuses\/container_detail_mix\/?$/.test(path));
   const listKeys=profileFeed?PROFILE_FEED_LISTS:LIST_KEYS;
   const nestKeys=profileFeed?PROFILE_FEED_WRAPPERS:NEST_KEYS;
   let changes=0,visited=0;
@@ -305,7 +340,7 @@ function cleanFeed(root,mode,path){
     if(!obj(node)||depth>8||visited>=9000||protectedPost(node))return;
     visited++;
     if(mode==='search'||mode==='discovery')changes+=cleanHotCard(node);
-    if(mode==='detail')changes+=cleanDetailAdFields(node);
+    if(cleanDetail)changes+=cleanDetailAdFields(node);
     for(const [key,value] of Object.entries(node)){
       if(Array.isArray(value)&&listKeys.has(key)){
         const kept=[];
@@ -315,10 +350,12 @@ function cleanFeed(root,mode,path){
           const post=profileFeed?actualPost(item):null;
           const container=profileFeed
             ? !post&&[item,item?.data,item?.card,item?.card?.data].some(part=>
-              obj(part)&&[...PROFILE_FEED_LISTS].some(key=>Array.isArray(part[key])))
+              obj(part)&&PROFILE_FEED_LIST_KEYS.some(listKey=>Array.isArray(part[listKey])))
             : isCardContainer(item);
           if(!container&&isClearlyAd(item,mode)){changes++;continue;}
+          const originalGroup=container&&canDropAdShell?onlyCardGroup(item):null;
           if(obj(item)&&!post)walk(item,depth+1);
+          if(originalGroup&&originalGroup.card_group.length===0){changes++;continue;}
           kept.push(item);
         }
         if(kept.length!==value.length)node[key]=kept;
@@ -326,10 +363,10 @@ function cleanFeed(root,mode,path){
     }
   }
   walk(root,0);
-  if(['feed','discovery','search','video','profile','detail'].includes(mode)){
+  if(AD_LIST_MODES.has(mode)){
     for(const x of [root,root.data]){
       if(!obj(x)||protectedPost(x))continue;
-      for(const k of ['ad','ads','ad_list','ads_list','advertises','advertisements','feed_ad_arr']){
+      for(const k of AD_LIST_KEYS){
         if(!Array.isArray(x[k])||!x[k].length)continue;
         const kept=preserveFollowed?x[k].filter(protectedPost):[];
         if(kept.length!==x[k].length){changes++;x[k]=kept;}
@@ -347,6 +384,8 @@ export default async function handle(ctx){
   const method=typeof ctx.request.method==='string'?ctx.request.method.toUpperCase():'';
   if(method!=='GET'&&method!=='POST')return;
   if(typeof ctx.response.status==='number'&&(ctx.response.status<200||ctx.response.status>=300))return;
+  const contentType=ctx.response.headers?.get?.('content-type')?.split(';',1)[0].trim();
+  if(contentType&&BINARY_CONTENT_TYPE.test(contentType))return;
   let raw;
   try{raw=await ctx.response.text();}catch(_){return;}
   if(typeof raw!=='string'||!raw.trim())return;
@@ -372,7 +411,7 @@ export default async function handle(ctx){
       default: n=cleanFeed(root,route.type,route.path);
     }
     if(!n)return {body:raw};
-    if(DEBUG)console.log('[Weibo Safe V1.2.8] '+route.type+' changes='+n);
+    if(DEBUG)console.log('[Weibo Safe V1.2.9] '+route.type+' changes='+n);
     return {body:JSON.stringify(root)+suffix};
   }catch(_){return {body:raw};}
 }

@@ -1,7 +1,7 @@
-# Native Egern module V1.2.8 (stable V1.2.2 subscription path).
+# Native Egern module V1.2.9 (stable V1.2.2 subscription path).
 # Disable older Weibo modules to avoid overlapping response rewrites.
-name: 微博去广告 Safe V1.2.8 · 视频提醒与页面广告补漏
-description: 隐藏视频入口的专用提醒，定向处理长文广告位、看图广告数据、视频广告浮层和首页顶部推广，保留普通内容及消息未读提醒。
+name: 微博去广告 Safe V1.2.9 · 评论广告与空卡片补漏
+description: 补齐评论与混合详情的明确广告字段，清理广告删空后仅剩的卡片外壳，保留正常分组，以及视频提醒和页面去广告。
 author: Custom conservative implementation; references fmz200 / ddgksf2013 / RuCu6 / zmqcherish
 homepage: https://github.com/XPengze01/xpengze-e
 icon: shield.checkered
