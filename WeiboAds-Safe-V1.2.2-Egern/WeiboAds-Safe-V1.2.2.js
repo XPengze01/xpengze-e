@@ -1,5 +1,5 @@
 /**
- * Weibo Ads Safe V1.2.7 — native Egern response filter.
+ * Weibo Ads Safe V1.2.8 — native Egern response filter.
  * Based on online V1.2.3 and user-supplied V1.2.4. References: fmz200, zmqcherish, RuCu6, ddgksf2013.
  * Explicit ad evidence; protect followed author post subtrees on home timelines.
  * Unknown generic containers, account/publication endpoints, malformed/error responses pass through.
@@ -7,6 +7,8 @@
  * and ddgksf2013's weibo_json.js. Preserve unmarked results and topic rankings.
  * Profile timelines filter marked ad entries in feed lists, following the route
  * evidence from zmqcherish and yichahucha. Preserve normal posts and profile metadata.
+ * Target narrow read-only endpoints for video reminders, photo ads and home tabs.
+ * Video overlays and story segments require explicit ad markers.
  * No recursive blanket cleanup of user objects, normal detail recommendations or search hints.
  */
 const WEB_API_HOSTS=new Set(["api.weibo.cn","api.weibo.com","mapi.weibo.cn","mapi.weibo.com"]);
@@ -25,6 +27,10 @@ const ROUTES=[["feed",/^\/(?:statuses\/(?:friends\/(?:timeline|mix_timeline)|fri
 ["discovery",/^\/search\/(?:finder|container_timeline|container_discover)\/?$/],
 ["search",/^\/searchall\/?$/],
 ["video",/^\/(?:video\/(?:flow_stream|flow_stream_cache|tiny_stream_video_list|community_tab|full_screen_stream)|statuses\/video_mixtimeline)\/?$/],
+["videoReminder",/^\/video\/remind_info\/?$/],
+["videoPanels",/^\/(?:video\/tiny_stream_mid_detail|stories\/video_stream)\/?$/],
+["photo",/^\/photo\/info\/?$/],
+["homeTabs",/^\/groups\/allgroups\/v2\/?$/],
 ["profile",/^\/profile\/me\/?$/],
 ["profileFeed",/^\/profile\/(?:container_timeline|statuses(?:\/tab)?)\/?$/],
 ["messages",/^\/messageflow(?:\/notice)?\/?$/]];
@@ -168,6 +174,65 @@ function cleanSplash(root){
   return n;
 }
 
+// The video entrance has its own display flag. Leave shared unread counts alone.
+function hideVideoReminder(root){
+  let changed=0;
+  for(const data of [root,root.data]){
+    if(!obj(data)||!flagged(data.exist_remind))continue;
+    data.exist_remind=false;
+    changed++;
+  }
+  return changed;
+}
+
+function hasAdParams(data){
+  return obj(data)&&Object.prototype.hasOwnProperty.call(data,'ad_params')&&validMarker(data.ad_params);
+}
+
+function withoutEntries(owner,key,shouldRemove){
+  const entries=owner[key];
+  if(!Array.isArray(entries))return 0;
+  const kept=entries.filter(entry=>!shouldRemove(entry));
+  if(kept.length===entries.length)return 0;
+  owner[key]=kept;
+  return entries.length-kept.length;
+}
+
+function cleanVideoPanels(root,includeStorySegments){
+  let changed=0;
+  const isAd=entry=>isClearlyAd(entry,'detail')||adCandidates(entry).some(hasAdParams);
+  for(const data of [root,root.data]){
+    if(!obj(data))continue;
+    if(includeStorySegments)changed+=withoutEntries(data,'segments',isAd);
+    for(const key of ['expandable_view','expandable_views']){
+      if(Array.isArray(data[key]))changed+=withoutEntries(data,key,isAd);
+      else if(isAd(data[key])){
+        delete data[key];
+        changed++;
+      }
+    }
+  }
+  return changed;
+}
+
+function cleanPhotoAds(root){
+  let changed=0;
+  for(const data of [root,root.data,root.photo,root.data?.photo]){
+    if(!hasAdParams(data))continue;
+    delete data.ad_params;
+    changed++;
+  }
+  return changed;
+}
+
+function cleanHomeTabs(root){
+  let changed=0;
+  for(const data of [root,root.data]){
+    if(obj(data))changed+=withoutEntries(data,'pageDatas',tab=>tab?.pageDataType==='homeExtend');
+  }
+  return changed;
+}
+
 function cleanMessages(root){
   let n=0;
   for(const x of [root,root.data]){
@@ -294,11 +359,20 @@ export default async function handle(ctx){
     switch(route.type){
       case 'splash': n=cleanSplash(root); break;
       case 'messages': n=cleanMessages(root); break;
+      case 'videoReminder': n=hideVideoReminder(root); break;
+      case 'video':
+        n=cleanVideoPanels(root,false)+cleanFeed(root,route.type,route.path);
+        break;
+      case 'videoPanels':
+        n=cleanVideoPanels(root,/^\/2\/stories\/video_stream\/?$/.test(route.path));
+        break;
+      case 'photo': n=cleanPhotoAds(root); break;
+      case 'homeTabs': n=cleanHomeTabs(root); break;
       case 'hotOnly': n=cleanHotPage(root); break;
       default: n=cleanFeed(root,route.type,route.path);
     }
     if(!n)return {body:raw};
-    if(DEBUG)console.log('[Weibo Safe V1.2.7] '+route.type+' changes='+n);
+    if(DEBUG)console.log('[Weibo Safe V1.2.8] '+route.type+' changes='+n);
     return {body:JSON.stringify(root)+suffix};
   }catch(_){return {body:raw};}
 }
