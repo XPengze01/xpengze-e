@@ -1,7 +1,7 @@
-# Native Egern module V1.2.6 (stable V1.2.2 subscription path).
+# Native Egern module V1.2.7 (stable V1.2.2 subscription path).
 # Disable older Weibo modules to avoid overlapping response rewrites.
-name: 微博去广告 Safe V1.2.6 · 搜索、热搜与详情广告补漏
-description: 补充搜索结果、热搜、发现页和详情页明确广告标记，保留正常榜单、搜索结果、关注博主内容及私信。
+name: 微博去广告 Safe V1.2.7 · 博主主页插播广告补漏
+description: 过滤博主主页信息流里明确标记的插播广告，保留正常博文、搜索结果、热搜、首页关注博主内容及私信。
 author: Custom conservative implementation; references fmz200 / ddgksf2013 / RuCu6 / zmqcherish
 homepage: https://github.com/XPengze01/xpengze-e
 icon: shield.checkered
@@ -78,6 +78,14 @@ scriptings:
 - http_response:
     name: 微博个人页明确广告（仅我的页面）
     match: ^https?://(?:m?api\.weibo\.(?:cn|com))/2/profile/me(?:/?(?:\?|$))
+    script_url: https://raw.githubusercontent.com/XPengze01/xpengze-e/main/WeiboAds-Safe-V1.2.2-Egern/WeiboAds-Safe-V1.2.2.js
+    update_interval: 3600
+    timeout: 8
+    body_required: true
+    max_size: 8388608
+- http_response:
+    name: 微博博主主页信息流广告
+    match: ^https?://(?:m?api\.weibo\.(?:cn|com))/2/profile/(?:container_timeline|statuses(?:/tab)?)(?:/?(?:\?|$))
     script_url: https://raw.githubusercontent.com/XPengze01/xpengze-e/main/WeiboAds-Safe-V1.2.2-Egern/WeiboAds-Safe-V1.2.2.js
     update_interval: 3600
     timeout: 8

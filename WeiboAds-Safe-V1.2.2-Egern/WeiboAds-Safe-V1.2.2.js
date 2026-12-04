@@ -1,10 +1,12 @@
 /**
- * Weibo Ads Safe V1.2.6 — native Egern response filter.
+ * Weibo Ads Safe V1.2.7 — native Egern response filter.
  * Based on online V1.2.3 and user-supplied V1.2.4. References: fmz200, zmqcherish, RuCu6, ddgksf2013.
  * Explicit ad evidence; protect followed author post subtrees on home timelines.
  * Unknown generic containers, account/publication endpoints, malformed/error responses pass through.
  * Search, hot search and discovery: targeted markers from fmz200's weibo_ads.js
  * and ddgksf2013's weibo_json.js. Preserve unmarked results and topic rankings.
+ * Profile timelines filter marked ad entries in feed lists, following the route
+ * evidence from zmqcherish and yichahucha. Preserve normal posts and profile metadata.
  * No recursive blanket cleanup of user objects, normal detail recommendations or search hints.
  */
 const WEB_API_HOSTS=new Set(["api.weibo.cn","api.weibo.com","mapi.weibo.cn","mapi.weibo.com"]);
@@ -12,6 +14,8 @@ const LIST_KEYS=new Set(["items","statuses","datas","cards","card_group","commen
 const NEST_KEYS=new Set(["data","result","payload","status","mblog","card","pageHeader","detailInfo","item","container","feed","comment","timeline","main","head","body","tab","content","dataInfo","channelInfo","header","insert_data"]);
 const EXPLICIT_AD_TYPES=new Set(["ad","ads","advertisement","commercial","sponsored","sponsor","feed_ad","native_ad","ad_card","promoted_ad","promoted_post"]);
 const STRONG_FEED_MODES=new Set(["feed","discovery","search","video"]);
+const PROFILE_FEED_LISTS = new Set(['items','statuses','cards','card_group','data']);
+const PROFILE_FEED_WRAPPERS = new Set(['data','result','payload','card']);
 const HOME_TIMELINE_PATH=/^\/2\/(?:statuses\/(?:friends\/(?:timeline|mix_timeline)|friends_timeline|unread_friends(?:_timeline|\/timeline)|unread_hot_timeline|container_timeline(?:_hot|_unread)?)|groups\/timeline)\/?$/;
 const GENERIC=/^\/2\/(?:cardlist|container\/get_item|page|flowpage)\/?$/;
 const PROTECTED_PATH=/\/(?:statuses\/(?:update|upload|send|create|edit|destroy|share|repost|comment|publish)|(?:compose|composer|publisher|publish|draft|drafts|upload|uploads|media\/upload|photo\/upload|login|logout|account|oauth|payment|pay|order|verify|verification))(?:\/|$)/i;
@@ -22,6 +26,7 @@ const ROUTES=[["feed",/^\/(?:statuses\/(?:friends\/(?:timeline|mix_timeline)|fri
 ["search",/^\/searchall\/?$/],
 ["video",/^\/(?:video\/(?:flow_stream|flow_stream_cache|tiny_stream_video_list|community_tab|full_screen_stream)|statuses\/video_mixtimeline)\/?$/],
 ["profile",/^\/profile\/me\/?$/],
+["profileFeed",/^\/profile\/(?:container_timeline|statuses(?:\/tab)?)\/?$/],
 ["messages",/^\/messageflow(?:\/notice)?\/?$/]];
 const DEBUG=false;
 
@@ -84,6 +89,10 @@ const SEARCH_AD_SOURCE = /(?:^|[&_|;,?\s])res_from:ads(?:$|[&_|;,?\s])/i;
 const HOT_AD_POSITION = /(?:^|[&_|;,?\s])(?:ads_word|c_type:51|t:51)(?:$|[&_|;,?\s:=])/i;
 
 function isClearlyAd(item,mode){
+  if(mode==='profileFeed'){
+    const post=actualPost(item);
+    if(post&&(post.mblogtype===1||post.mblogtype==='1'))return true;
+  }
   for(const d of adCandidates(item)){
     if(STRONG_FEED_MODES.has(mode)&&(d.mblogtype===1||d.mblogtype==='1'))return true;
     if(['is_ad','is_ads','isAd','isAds','isAliMaMaAD'].some(k=>flagged(d[k])))return true;
@@ -222,6 +231,9 @@ function cleanDetailAdFields(node){
 
 function cleanFeed(root,mode,path){
   const preserveFollowed=mode==='feed'&&HOME_TIMELINE_PATH.test(path);
+  const profileFeed=mode==='profileFeed';
+  const listKeys=profileFeed?PROFILE_FEED_LISTS:LIST_KEYS;
+  const nestKeys=profileFeed?PROFILE_FEED_WRAPPERS:NEST_KEYS;
   let changes=0,visited=0;
   function protectedPost(x){return preserveFollowed&&isFollowedAuthorPost(x);}
   function walk(node,depth){
@@ -230,17 +242,22 @@ function cleanFeed(root,mode,path){
     if(mode==='search'||mode==='discovery')changes+=cleanHotCard(node);
     if(mode==='detail')changes+=cleanDetailAdFields(node);
     for(const [key,value] of Object.entries(node)){
-      if(Array.isArray(value)&&LIST_KEYS.has(key)){
+      if(Array.isArray(value)&&listKeys.has(key)){
         const kept=[];
         for(const item of value){
           if(protectedPost(item)){kept.push(item);continue;}
           // Walk containers even with one child; never remove by parent marker alone.
-          if(!isCardContainer(item)&&isClearlyAd(item,mode)){changes++;continue;}
-          if(obj(item))walk(item,depth+1);
+          const post=profileFeed?actualPost(item):null;
+          const container=profileFeed
+            ? !post&&[item,item?.data,item?.card,item?.card?.data].some(part=>
+              obj(part)&&[...PROFILE_FEED_LISTS].some(key=>Array.isArray(part[key])))
+            : isCardContainer(item);
+          if(!container&&isClearlyAd(item,mode)){changes++;continue;}
+          if(obj(item)&&!post)walk(item,depth+1);
           kept.push(item);
         }
         if(kept.length!==value.length)node[key]=kept;
-      }else if(obj(value)&&NEST_KEYS.has(key))walk(value,depth+1);
+      }else if(obj(value)&&nestKeys.has(key))walk(value,depth+1);
     }
   }
   walk(root,0);
@@ -281,7 +298,7 @@ export default async function handle(ctx){
       default: n=cleanFeed(root,route.type,route.path);
     }
     if(!n)return {body:raw};
-    if(DEBUG)console.log('[Weibo Safe V1.2.6] '+route.type+' changes='+n);
+    if(DEBUG)console.log('[Weibo Safe V1.2.7] '+route.type+' changes='+n);
     return {body:JSON.stringify(root)+suffix};
   }catch(_){return {body:raw};}
 }
